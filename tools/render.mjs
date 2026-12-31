@@ -1,7 +1,8 @@
 // Simulates each scene and encodes a looping WebP.
 // Run: node tools/render.mjs <banner|lorenz|fern|knot|tesseract> [stillFrame]
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import sharp from 'sharp';
 
 const scene = process.argv[2], still = process.argv[3];
@@ -52,6 +53,44 @@ function attractor(tr, t, { project, base, comets, span, tint }) {
   }
 }
 
+// A jellyfish-like creature. Everything is a function of t with whole-number
+// cycles, so it swims in a closed loop. Units are bell radii; +y is forward.
+const heart = scene === 'banner' ? flow(aizawa, [.1, 0, 0], .01, 26000) : null;
+function creature(t, cx, cy, R) {
+  const w = t * TAU, pulse = sin(w * 3), turn = .55 * sin(w) + .3, tilt = -.42 + .05 * sin(w + 1), pitch = .42;
+  const ct = cos(turn), st = sin(turn), cp = cos(pitch), sp = sin(pitch), cr = cos(tilt), sr = sin(tilt), bob = 7 * sin(w * 3 - 1);
+  const put = (x, y, z, c, a) => {
+    const X = x * ct - z * st, Z = x * st + z * ct, Y = y * cp - Z * sp, D = y * sp + Z * cp, f = R * 7 / (7 - D);
+    const px = X * cr - Y * sr, py = X * sr + Y * cr;
+    dot(cx + px * f, cy - py * f + bob, c, a * (.8 + D * .25)); return [cx + px * f, cy - py * f + bob];
+  };
+  // Bell: a dome that squeezes at the rim on every pulse, with a scalloped edge.
+  const bell = (u, p) => { const q = u * 1.95, r = sin(q) * (1 - .13 * pulse * u * u) * (1 + .035 * u ** 6 * cos(16 * p));
+    return [r * cos(p), cos(q) * (1 + .07 * pulse) * .92 - .05 * u ** 8 * cos(16 * p), r * sin(p)]; };
+  for (let i = 0; i < 15000; i++) { const u = Math.acos(1 - 1.36 * (i + .5) / 15000) / 1.95, b = bell(u, i * 2.399963); put(...b, mix(AMBER, INDIGO, u * u * .8), .11 + .12 * u ** 6); }
+  for (let m = 0; m < 32; m++) for (let i = 0; i < 260; i++) { const u = i / 259; put(...bell(u, m / 32 * TAU), mix(CREAM, TEAL, u ** 2 * .8), (m % 2 ? .1 : .24) * (.35 + u)); }
+  for (const u of [.985, 1]) for (let i = 0; i < 2600; i++) put(...bell(u, i / 2600 * TAU), mix(AMBER, CREAM, .4), .3);
+  // Crown: a four-petal rose curve wrapped onto the dome.
+  for (let k = 0; k < 5; k++) for (let i = 0; i < 2200; i++) { const p = i / 2200 * TAU, u = abs(cos(2 * p)) * (.62 - k * .07); put(...bell(u, p), mix(CREAM, RED, k / 5), .3 - k * .035); }
+  // Heart: an Aizawa attractor, beating with the pulse.
+  const hs = .235 * (1 + .1 * pulse);
+  for (let i = 0; i < heart.length; i += 3) { const a = w, x = heart[i], z = heart[i + 1]; put((x * cos(a) - z * sin(a)) * hs, .2 + (heart[i + 2] - .6) * hs, (x * sin(a) + z * cos(a)) * hs, mix(RED, AMBER, .5 + heart[i + 2] * .3), .075); }
+  // Travelling waves run from the rim to the tips.
+  const drift = (s, p) => [.16 * s * s * sin(3.1 * s - w * 3 + p) + .10 * s * sin(7 * s - w * 5 + p * 3), .16 * s * s * cos(2.7 * s - w * 3 + p * 2)];
+  for (let m = 0; m < 32; m++) {
+    const p = (m + .5) / 32 * TAU, [bx, by, bz] = bell(1, p), L = 2.0 + .75 * sin(m * 2.4);
+    for (let i = 0; i < 900; i++) { const s = i / 900, [dx, dz] = drift(s * 1.7, p), k = 1 - .45 * s;
+      put(bx * k + dx, by - s * L * (1 - .05 * pulse * s), bz * k + dz, mix(AMBER, INDIGO, s), .3 * (1 - s) ** .8 + .03); }
+    const g = (t * 3 + m * .381966) % 1, [dx, dz] = drift(g * 1.7, p), q = put(bx * (1 - .45 * g) + dx, by - g * L * (1 - .05 * pulse * g), bz * (1 - .45 * g) + dz, CREAM, .1);
+    orb(q[0], q[1], CREAM, .55 * sin(g * Math.PI), 3);
+  }
+  // Frilled arms: ribbons whose edge is longer than their middle, so they ruffle.
+  for (let m = 0; m < 4; m++) { const p = m / 4 * TAU + .4;
+    for (let j = -7; j <= 7; j++) for (let i = 0; i < 620; i++) { const s = i / 620, e = j / 7, wd = .2 * sin(Math.PI * min(1, s * 1.15 + .1)) + .03, rf = .11 * e * e * sin(26 * s - w * 4 + m + e), [dx, dz] = drift(s * 1.35, p);
+      const r = .2 + .16 * s, x = r * cos(p) - e * wd * sin(p) + rf * cos(p), z = r * sin(p) + e * wd * cos(p) + rf * sin(p);
+      put(x + dx, -.05 - s * 2.05 + rf * .4, z + dz, mix(mix(CREAM, RED, .55), INDIGO, s * .75), (.05 + .12 * abs(e) ** 6) * (1 - s * .7)); } }
+}
+
 const GLYPH = {
   I: 'M0 0H18V100H0Z', T: 'M0 0H60V18H39V100H21V18H0Z', L: 'M0 0H18V82H60V100H0Z',
   R: 'M0 0H48L60 12V50L48 62L60 100H41L31 64H18V100H0ZM18 18V46H42V18Z', N: 'M0 0H18L42 56V0H60V100H42L18 44V100H0Z',
@@ -91,7 +130,7 @@ function nameMask(text, X, Y, s) {
 
 const scenes = {
   banner() {
-    const tr = flow(aizawa, [.1, 0, 0], .01, 130000), HZ = 352, CX = 905, S = 128;
+    const HZ = 352, CX = 898;
     const stars = Array.from({ length: 420 }, () => [rnd() * W, rnd() * HZ, rnd() ** 3, rnd() * TAU, 1 + floor(rnd() * 3), rnd()]);
     const ridge = Array.from({ length: 2 }, (_, l) => { const ph = Array.from({ length: 9 }, () => rnd() * TAU);
       return Float32Array.from({ length: W }, (_, x) => { let h = 0; for (let o = 0; o < 9; o++) h += abs(sin(x * .0032 * 1.8 ** o + ph[o])) * .56 ** o; return max(0, h - .95) * (l ? 34 : 62) * (.35 + min(1, abs(x - CX) / 420)); }); });
@@ -105,8 +144,7 @@ const scenes = {
       ridge.forEach((r, l) => { for (let x = 0; x < W; x++) for (let y = floor(HZ - r[x]); y < HZ; y++) {
         const i = (y * W + x) * 3, e = exp(-(y - HZ + r[x]) / 5) * (.1 + .3 * exp(-abs(x - CX) / 260));
         buf[i] = .02 + e * .9; buf[i + 1] = .016 + e * .5; buf[i + 2] = (l ? .035 : .06) + e * .5; } });
-      const project = p => [CX + p[0] * S * (1 + p[1] * .08), 296 - (p[2] + .15) * S * .98 + p[1] * 12];
-      attractor(tr, t, { project, base: .1, comets: 46, span: 1500, tint: p => mix(RED, AMBER, min(1, max(0, .45 + p[2] * .45))) });
+      creature(t, 912, 118, 104);
       for (const [mask, top, tall] of lines) for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const m = mask[y * W + x]; if (m) {
         const i = (y * W + x) * 3, v = (y - top) / tall, sh = exp(-(((x + 140 - t * 1500 + v * 40) / 46) ** 2)), c = mix([1.9, 1.5, .95], [1.5, .66, .15], v);
         for (let k = 0; k < 3; k++) buf[i + k] = buf[i + k] * (1 - m) + (c[k] + sh * 1.1) * m; } }
@@ -131,7 +169,7 @@ const scenes = {
       for (let i = 0; i < M; i++) { const u = r[i]; let nx, ny, c = AMBER;
         if (u < .01) { nx = 0; ny = .16 * y; } else if (u < .86) { nx = .85 * x + (.04 + w) * y; ny = -(.04 + w) * x + .85 * y + 1.6; }
         else if (u < .93) { nx = .2 * x - .26 * y; ny = .23 * x + .22 * y + 1.6; c = CREAM; } else { nx = -.15 * x + .28 * y; ny = .26 * x + .24 * y + .44; c = RED; }
-        x = nx; y = ny; dot(205 + x * 39, 420 - y * 39.5, mix(c, TEAL, max(0, .55 - y / 11)), .17); } };
+        x = nx; y = ny; dot(207 + x * 36.5, 418 - y * 37, mix(c, TEAL, max(0, .55 - y / 11)), .17); } };
   },
   knot() {
     const knot = u => { const r = 2 + cos(3 * u); return [r * cos(2 * u), r * sin(2 * u), 1.25 * sin(3 * u)]; };
@@ -179,13 +217,26 @@ function finish(out) {
 const draw = scenes[scene](), path = p => fileURLToPath(new URL('../' + p, import.meta.url)), size = W * H * 3;
 const render = f => { buf.fill(0); draw(f / N); const out = Buffer.alloc(size); finish(out); return out; };
 const one = f => sharp(render(f), { raw: { width: W, height: H, channels: 3 } });
-if (still) {
+// Every frame is stored whole. Delta-coded WebP skips faint changes, which
+// leaves blocky ghosts in the glow.
+const chunk = (id, body) => { const h = Buffer.alloc(8); h.write(id); h.writeUInt32LE(body.length, 4); return Buffer.concat([h, body, Buffer.alloc(body.length & 1)]); };
+const u24 = (...v) => Buffer.concat(v.map(n => Buffer.from([n & 255, n >> 8 & 255, n >> 16 & 255])));
+function mux(frames, ms) {
+  const body = [Buffer.from('WEBP'), chunk('VP8X', Buffer.concat([Buffer.from([2, 0, 0, 0]), u24(W - 1, H - 1)])), chunk('ANIM', Buffer.alloc(6)),
+    ...frames.map(b => chunk('ANMF', Buffer.concat([u24(0, 0, W - 1, H - 1, ms), Buffer.from([2]), b.subarray(12)])))];
+  const all = Buffer.concat(body), h = Buffer.alloc(8); h.write('RIFF'); h.writeUInt32LE(all.length, 4);
+  return Buffer.concat([h, all]);
+}
+
+if (!isMainThread) {
+  for (let f = workerData.first; f < N; f += workerData.step) parentPort.postMessage([f, await one(f).webp({ quality: 60, effort: 4 }).toBuffer()]);
+} else if (still) {
   mkdirSync(path('stills'), { recursive: true });
   await one(+still).png().toFile(path(`stills/${scene}.png`));
 } else {
-  const all = Buffer.alloc(size * N);
-  for (let f = 0; f < N; f++) render(f).copy(all, f * size);
-  await sharp(all, { raw: { width: W, height: H * N, channels: 3, pageHeight: H }, limitInputPixels: false })
-    .webp({ quality: 62, effort: 3, loop: 0, delay: Array(N).fill(50) }).toFile(path(`assets/${scene}.webp`));
+  const frames = [], step = 8;
+  await Promise.all(Array.from({ length: step }, (_, first) => new Promise((done, fail) => new Worker(new URL(import.meta.url), { argv: [scene], workerData: { first, step } })
+    .on('message', ([f, b]) => { frames[f] = Buffer.from(b); }).on('error', fail).on('exit', done))));
+  writeFileSync(path(`assets/${scene}.webp`), mux(frames, 50));
   await one(0).webp({ quality: 85 }).toFile(path(`assets/${scene}-still.webp`));
 }

@@ -1,11 +1,11 @@
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="assets/banner-still.webp">
-  <img src="assets/banner.webp" width="100%" alt="ITSKAILAURENT, beside an Aizawa attractor turning like a glass planet above a dark sea">
+  <img src="assets/banner.webp" width="100%" alt="ITSKAILAURENT, beside a glowing jellyfish-like creature swimming above a dark sea">
 </picture>
 
 ### I'm Kai Laurent, an AI engineer in Viet Nam. I teach machines to see.
 
-The planet above is an Aizawa attractor: three small equations, 130,000 steps, one closed world.
+Nobody drew the creature above. It was found in equations: a rose curve for its crown, travelling waves for its tentacles, and an Aizawa attractor for a heart.
 
 ## Four worlds
 
